@@ -1,0 +1,54 @@
+name: Zoho Linux preview
+
+on:
+  push:
+    tags: ["zoho-preview-*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang cmake \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxi-dev \
+            libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev \
+            libzstd-dev libssl-dev libdbus-1-dev
+
+      - name: Test Zoho and build Rustbird
+        run: |
+          cargo test --locked -p rustbird-core -p rustbird-proto -p rustbird-app -p rustbird-cli
+          cargo build --locked --release -p rustbird-cli -p rustbird-gui
+
+      - name: Package Linux preview
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          name="Rustbird-$TAG-linux-x86_64"
+          mkdir -p "dist/$name"
+          cp target/release/rustbird-gui target/release/rustbird "dist/$name/"
+          cp packaging/linux/install.sh packaging/linux/org.rustbird.Rustbird.desktop \
+             packaging/linux/org.rustbird.Rustbird.png LICENSE NOTICE "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > SHA256SUMS.txt)
+
+      - name: Publish Linux prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/*.tar.gz dist/SHA256SUMS.txt \
+            --verify-tag --prerelease --title "Rustbird Zoho Mail — Linux preview" \
+            --notes "Preview of Zoho Mail Self Client setup, inbox sync and plain-text sending. Live Zoho testing in this build is still pending. The local profile and its Zoho tokens are not encrypted by Rustbird."
