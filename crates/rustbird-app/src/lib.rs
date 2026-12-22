@@ -20,6 +20,7 @@
 //! through callbacks / return values, never stdout.
 
 pub mod accounts;
+pub mod encrypted_zoho;
 pub mod send;
 pub mod sync;
 

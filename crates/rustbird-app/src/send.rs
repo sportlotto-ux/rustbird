@@ -85,6 +85,26 @@ fn send_zoho(
     msg: &ComposeMessage,
     raw: &[u8],
 ) -> AppResult<Sent> {
+    zoho_deliver(account, config, msg, |id, mail| {
+        let client = {
+            let _lock = crate::sync::lock_account(profile_dir, &account.id)?;
+            ZohoClient::open(
+                profile_dir,
+                &crate::accounts::zoho_token_path(profile_dir, &account.id),
+                config,
+            )?
+        };
+        Ok(client.send(id, mail)?)
+    })?;
+    Ok(zoho_sent(file_in(store, FOLDER_SENT, raw, Flags::SEEN)))
+}
+
+pub(crate) fn zoho_deliver(
+    account: &Account,
+    config: &ZohoConfig,
+    msg: &ComposeMessage,
+    send: impl FnOnce(u64, &OutgoingMail<'_>) -> AppResult<()>,
+) -> AppResult<()> {
     if msg.to.is_empty()
         || !msg.attachments.is_empty()
         || msg.in_reply_to.is_some()
@@ -108,15 +128,7 @@ fn send_zoho(
             rustbird_mime::with_signature(&msg.text_body, signature),
         ),
     };
-    let client = {
-        let _lock = crate::sync::lock_account(profile_dir, &account.id)?;
-        ZohoClient::open(
-            profile_dir,
-            &crate::accounts::zoho_token_path(profile_dir, &account.id),
-            config,
-        )?
-    };
-    client.send(
+    send(
         config.account_id,
         &OutgoingMail {
             from_address: &account.email,
@@ -127,18 +139,24 @@ fn send_zoho(
             content: &body,
             mail_format: format,
         },
-    )?;
+    )
+}
+
+pub(crate) fn zoho_sent(copy: Result<String, impl std::fmt::Display>) -> Sent {
     // Delivery already succeeded. A local write failure must not invite a retry.
-    Ok(match file_in(store, FOLDER_SENT, raw, Flags::SEEN) {
+    match copy {
         Ok(key) => Sent {
             server_reply: "accepted by Zoho".into(),
             sent_key: Some(key),
         },
         Err(e) => Sent {
-            server_reply: format!("accepted by Zoho; could not save the local Sent copy: {}", e),
+            server_reply: format!(
+                "accepted by Zoho; could not save the local Sent copy: {}",
+                e
+            ),
             sent_key: None,
         },
-    })
+    }
 }
 
 /// Save as a draft; returns the Maildir key. When an IMAP account

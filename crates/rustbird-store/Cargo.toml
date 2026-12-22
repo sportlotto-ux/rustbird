@@ -11,7 +11,12 @@ rustbird-mime = { path = "../rustbird-mime" }
 rustbird-proto = { path = "../rustbird-proto" }
 serde.workspace = true
 serde_json.workspace = true
+getrandom = "0.4"
+zeroize = "1.9"
 # >=0.41 bundles libsqlite3-sys >=0.39 (SQLite >=3.54): fixes
 # RUSTSEC-2026-0459 / CVE-2026-119375 (WAL page-size memory exposure;
 # gloda.sqlite3 is opened in WAL mode). rusqlite 0.32 bundled 0.30.1.
 rusqlite = { version = "0.41", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3.27"

@@ -25,7 +25,7 @@ pub enum ZohoSecret<'a> {
 }
 
 #[derive(Deserialize, Serialize)]
-struct ZohoTokens {
+pub struct ZohoTokens {
     #[serde(flatten)]
     entry: TokenEntry,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -46,6 +46,10 @@ pub struct ZohoAuthorization {
 impl ZohoAuthorization {
     pub fn save(&self, path: &Path) -> ProtoResult<()> {
         save_token(path, &self.token)
+    }
+
+    pub fn into_tokens(self) -> ZohoTokens {
+        self.token
     }
 }
 
@@ -120,11 +124,30 @@ impl ZohoClient {
         credentials: ZohoSecret<'_>,
         code: &str,
     ) -> ProtoResult<ZohoAuthorization> {
-        let http = http_client()?;
         let (secret, save_secret) = match credentials {
             ZohoSecret::Env(name) => (secret_from_env(profile, name)?, false),
             ZohoSecret::SaveWithTokens(secret) => (secret.to_string(), true),
         };
+        Self::exchange_code(email, client_id, secret, save_secret, code)
+    }
+
+    pub fn authorize_encrypted(
+        email: Option<&str>,
+        client_id: &str,
+        secret: &str,
+        code: &str,
+    ) -> ProtoResult<ZohoAuthorization> {
+        Self::exchange_code(email, client_id, secret.to_string(), true, code)
+    }
+
+    fn exchange_code(
+        email: Option<&str>,
+        client_id: &str,
+        secret: String,
+        save_secret: bool,
+        code: &str,
+    ) -> ProtoResult<ZohoAuthorization> {
+        let http = http_client()?;
         let tokens = token_request(
             &http,
             client_id,
@@ -168,36 +191,90 @@ impl ZohoClient {
     }
 
     pub fn open(profile: &Path, token_path: &Path, config: &ZohoConfig) -> ProtoResult<Self> {
-        let http = http_client()?;
+        let mut stored = Self::read_token_file(token_path)?;
+        let (client, refreshed) = Self::open_tokens(config, &mut stored, || {
+            secret_from_env(profile, &config.client_secret_env)
+        })?;
+        if refreshed {
+            save_token(token_path, &stored)?;
+        }
+        Ok(client)
+    }
+
+    pub fn import_tokens(
+        profile: &Path,
+        token_path: &Path,
+        config: &ZohoConfig,
+    ) -> ProtoResult<ZohoTokens> {
+        let mut stored = Self::read_token_file(token_path)?;
+        if stored.client_secret.is_none() {
+            stored.client_secret = Some(secret_from_env(profile, &config.client_secret_env)?);
+        }
+        Ok(stored)
+    }
+
+    fn read_token_file(token_path: &Path) -> ProtoResult<ZohoTokens> {
         let bytes = std::fs::read(token_path).map_err(|e| {
             ProtoError::Auth(format!(
                 "could not read Zoho tokens: {} — run `rustbird account zoho`",
                 e
             ))
         })?;
-        let mut stored: ZohoTokens = serde_json::from_slice(&bytes).map_err(|_| {
-            ProtoError::Auth("invalid Zoho token file — reconnect the account".into())
-        })?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| ProtoError::Auth("invalid Zoho token file — reconnect the account".into()))
+    }
+
+    /// The owner of the unlocked profile must persist `stored` if refreshed.
+    pub fn open_encrypted(
+        config: &ZohoConfig,
+        stored: &mut ZohoTokens,
+    ) -> ProtoResult<(Self, bool)> {
+        Self::open_tokens(config, stored, || {
+            Err(ProtoError::Auth(
+                "Zoho client secret is missing; reconnect the account".into(),
+            ))
+        })
+    }
+
+    fn open_tokens(
+        config: &ZohoConfig,
+        stored: &mut ZohoTokens,
+        legacy_secret: impl FnOnce() -> ProtoResult<String>,
+    ) -> ProtoResult<(Self, bool)> {
+        let http = http_client()?;
         let now = now_unix();
-        let access = if let Some(access) = stored.entry.access_valid(now) {
-            access.to_string()
-        } else {
-            let secret = match &stored.client_secret {
-                Some(secret) => secret.clone(),
-                None => secret_from_env(profile, &config.client_secret_env)?,
-            };
-            let tokens = token_request(
-                &http,
-                &config.client_id,
-                &secret,
-                "refresh_token",
-                ("refresh_token", &stored.entry.refresh_token),
-            )?;
-            stored.entry = apply_refresh(&stored.entry, &tokens, now);
-            save_token(token_path, &stored)?;
-            tokens.access_token
+        if let Some(access) = stored.entry.access_valid(now) {
+            return Ok((
+                Self {
+                    http,
+                    access: access.to_string(),
+                },
+                false,
+            ));
+        }
+        let fallback;
+        let secret = match stored.client_secret.as_deref() {
+            Some(secret) => secret,
+            None => {
+                fallback = legacy_secret()?;
+                &fallback
+            }
         };
-        Ok(Self { http, access })
+        let tokens = token_request(
+            &http,
+            &config.client_id,
+            secret,
+            "refresh_token",
+            ("refresh_token", &stored.entry.refresh_token),
+        )?;
+        stored.entry = apply_refresh(&stored.entry, &tokens, now);
+        Ok((
+            Self {
+                http,
+                access: tokens.access_token,
+            },
+            true,
+        ))
     }
 
     pub fn inbox_id(&self, account: u64) -> ProtoResult<u64> {

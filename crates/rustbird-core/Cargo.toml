@@ -6,9 +6,13 @@ license.workspace = true
 description.workspace = true
 
 [dependencies]
+argon2 = { version = "0.5.3", default-features = false, features = ["zeroize"] }
+chacha20poly1305 = { version = "0.10.1", default-features = false }
+getrandom = "0.4"
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3.27"
+zeroize = "1.9"
 
 # OS login manager for stored passwords. macOS uses the `security` tool
 # (no dependency); elsewhere the keyring crate: Secret Service (GNOME

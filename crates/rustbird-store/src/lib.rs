@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub mod condstore;
+pub mod encrypted;
 pub mod gloda;
 
 pub type StoreResult<T> = Result<T, StoreError>;

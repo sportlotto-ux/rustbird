@@ -17,10 +17,11 @@ use std::path::{Path, PathBuf};
 
 mod atomic_file;
 pub mod filters;
+pub mod profile_key;
 pub mod spam;
 pub mod tags;
 pub mod threads;
-pub use atomic_file::replace_private_file;
+pub use atomic_file::{create_private_file, replace_private_file};
 pub use spam::{junk_filter_enabled, sender_whitelisted, SpamFilter};
 pub use tags::{TagDef, TagSet};
 
