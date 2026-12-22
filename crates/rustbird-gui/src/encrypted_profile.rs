@@ -10,11 +10,12 @@ mod screen_lock;
 
 use gpui::{
     div, prelude::FluentBuilder, px, App, AppContext, Context, Entity, InteractiveElement,
-    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Task, TaskExt, Window,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task,
+    TaskExt, Window,
 };
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
-    input::{Input, InputContentType, InputState, Textarea, TextareaState},
+    input::{Input, InputContentType, InputEvent, InputState, Textarea, TextareaState},
     ActiveTheme, Disableable, TitleBar,
 };
 use rustbird_app::{encrypted_zoho, AppError, AppResult};
@@ -23,11 +24,11 @@ use rustbird_core::{
     FOLDER_INBOX, FOLDER_SENT,
 };
 use rustbird_store::encrypted::EncryptedMailStore;
-use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+use std::{borrow::Cow, path::PathBuf};
 use zeroize::Zeroizing;
 
 const PAGE: usize = 100;
@@ -78,6 +79,7 @@ struct PasswordForm {
     password: Entity<InputState>,
     confirm: Option<Entity<InputState>>,
     create: bool,
+    _submit: Subscription,
 }
 
 struct ZohoForm {
@@ -180,11 +182,22 @@ impl Vault {
             }
         };
         let password = input(window, cx, "Profile password", "", true);
+        let confirm = create.then(|| input(window, cx, "Confirm password", "", true));
+        let submit = cx.subscribe_in(
+            confirm.as_ref().unwrap_or(&password),
+            window,
+            |app, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    app.unlock(window, cx);
+                }
+            },
+        );
         password.update(cx, |state, cx| state.focus(window, cx));
         self.password = Some(PasswordForm {
             password,
-            confirm: create.then(|| input(window, cx, "Confirm password", "", true)),
+            confirm,
             create,
+            _submit: submit,
         });
         self.status.clear();
         cx.notify();
@@ -326,11 +339,7 @@ impl Vault {
                         .any(|text| text.to_lowercase().contains(&query))
                     || {
                         let mail = session.store.read_message(&session.folder, &row.id)?;
-                        mail.text_body.to_lowercase().contains(&query)
-                            || mail
-                                .html_body
-                                .as_ref()
-                                .is_some_and(|html| html.to_lowercase().contains(&query))
+                        visible_body(&mail).to_lowercase().contains(&query)
                     }
                 {
                     matches.push(row);
@@ -781,11 +790,7 @@ impl Vault {
                             )
                         },
                     )
-                    .child(div().mt_3().child(if mail.text_body.is_empty() {
-                        mail.html_body.clone().unwrap_or_default()
-                    } else {
-                        mail.text_body.clone()
-                    }))
+                    .child(div().mt_3().child(visible_body(mail).into_owned()))
                     .children(mail.attachments.iter().map(|attachment| {
                         div().mt_2().child(format!(
                             "Attachment: {}",
@@ -843,4 +848,27 @@ fn secret(state: &Entity<InputState>, cx: &App) -> Zeroizing<String> {
 
 fn password_input(state: &Entity<InputState>) -> Input {
     Input::new(state).content_type(InputContentType::Password)
+}
+
+fn visible_body(mail: &Message) -> Cow<'_, str> {
+    use rustbird_mime::html::{decode_entities, for_each_visible, tokenize, Token};
+    if !mail.text_body.trim().is_empty() {
+        return Cow::Borrowed(&mail.text_body);
+    }
+    let Some(html) = &mail.html_body else {
+        return Cow::Borrowed("");
+    };
+    let mut text = String::new();
+    for_each_visible(&tokenize(html), |token| match token {
+        Token::Text(segment) => text.push_str(&decode_entities(segment)),
+        Token::Tag { name, closing, .. }
+            if (name == "br"
+                || (*closing && matches!(name.as_str(), "div" | "p" | "tr" | "li")))
+                && !text.ends_with('\n') =>
+        {
+            text.push('\n');
+        }
+        _ => {}
+    });
+    Cow::Owned(text)
 }

@@ -7364,11 +7364,19 @@ fn main() {
         eprintln!("Use --encrypted-profile PATH [--import-profile SOURCE] or --profile PATH");
         std::process::exit(2);
     }
-    if let Some(vault) = vault {
+    let profile_dir = resolve_profile_dir(profile_arg.as_deref());
+    if profile_arg.is_none() || profile_dir.join("profile.key").exists() {
+        let vault = vault.unwrap_or_else(|| {
+            if profile_arg.is_some() {
+                return profile_dir.clone();
+            }
+            let mut name = profile_dir.as_os_str().to_os_string();
+            name.push(".encrypted");
+            PathBuf::from(name)
+        });
         encrypted_profile::run(vault, import);
         return;
     }
-    let profile_dir = resolve_profile_dir(profile_arg.as_deref());
     // No quit-mode override: GPUI's platform default applies (macOS keeps
     // the app running when the last window closes; elsewhere it quits).
     // macOS can therefore sit windowless, so reopen on Dock activation.
