@@ -1,11 +1,12 @@
-name: Zoho Linux preview
+name: Linux preview
 
 on:
   push:
+    branches: ["encrypted-profile"]
     tags: ["zoho-preview-*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   linux:
@@ -27,22 +28,47 @@ jobs:
             libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev \
             libzstd-dev libssl-dev libdbus-1-dev
 
-      - name: Test Zoho and build Rustbird
+      - name: Test and build Rustbird
         run: |
-          cargo test --locked -p rustbird-core -p rustbird-proto -p rustbird-app -p rustbird-cli
+          cargo test --locked -p rustbird-core -p rustbird-proto -p rustbird-store -p rustbird-app -p rustbird-cli
           cargo build --locked --release -p rustbird-cli -p rustbird-gui
 
       - name: Package Linux preview
         env:
-          TAG: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          name="Rustbird-$TAG-linux-x86_64"
+          label="$REF_NAME"
+          if [ "$REF_TYPE" = branch ]; then
+            label="$label-${GITHUB_SHA::7}"
+          fi
+          name="Rustbird-$label-linux-x86_64"
           mkdir -p "dist/$name"
           cp target/release/rustbird-gui target/release/rustbird "dist/$name/"
           cp packaging/linux/install.sh packaging/linux/org.rustbird.Rustbird.desktop \
              packaging/linux/org.rustbird.Rustbird.png LICENSE NOTICE "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && sha256sum "$name.tar.gz" > SHA256SUMS.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x86_64
+          path: dist
 
       - name: Publish Linux prerelease
         env:
