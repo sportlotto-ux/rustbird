@@ -25,6 +25,8 @@ pub(crate) enum AccountsPage {
     Choose,
     /// Manual add, or edit of `account_form.editing`.
     Form,
+    /// Zoho Mail Self Client credentials.
+    Zoho,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -73,6 +75,9 @@ fn servers(a: &Account) -> impl Iterator<Item = &ServerConfig> {
 
 /// Short sign-in / protocol label for an account row.
 fn account_kind(a: &Account) -> String {
+    if a.zoho.is_some() {
+        return "Zoho".into();
+    }
     if let Some(o) = servers(a).find_map(|c| c.oauth.as_ref()) {
         return o.provider.label().to_string();
     }
@@ -183,6 +188,13 @@ impl RustbirdApp {
         let Some(a) = self.profile.accounts.iter().find(|a| a.id == id) else {
             return;
         };
+        if let Some(zoho) = &a.zoho {
+            let mut form = AccountForm::from_account(a, &self.profile_dir);
+            form.oauth_client_id = zoho.client_id.clone();
+            self.set_accounts_page(AccountsPage::Zoho);
+            self.account_form = form;
+            return;
+        }
         self.account_form = AccountForm::from_account(a, &self.profile_dir);
         self.set_accounts_page(AccountsPage::Form);
     }
@@ -215,7 +227,9 @@ impl RustbirdApp {
         }
         match result {
             Ok(()) => {
-                if self.show_accounts && self.accounts_page == AccountsPage::Choose {
+                if self.show_accounts
+                    && matches!(self.accounts_page, AccountsPage::Choose | AccountsPage::Zoho)
+                {
                     self.set_accounts_page(AccountsPage::List);
                 }
             }
@@ -379,6 +393,7 @@ impl RustbirdApp {
             imap,
             pop3,
             smtp,
+            zoho: None,
             signature: sig_from_form(&f.signature),
             sync_exclude_folders: f
                 .exclude_folders
@@ -448,6 +463,17 @@ impl RustbirdApp {
                 };
                 self.overlay_shell_with_footer(
                     title,
+                    SETTINGS_W,
+                    SETTINGS_H,
+                    cx,
+                    body,
+                    Some(footer),
+                )
+            }
+            AccountsPage::Zoho => {
+                let (body, footer) = self.zoho_form(cx);
+                self.overlay_shell_with_footer(
+                    "Zoho Mail",
                     SETTINGS_W,
                     SETTINGS_H,
                     cx,
@@ -634,8 +660,8 @@ impl RustbirdApp {
         let p = palette(cx);
         let busy = self.pending.is_some();
         let waiting = self
-            .account_signin_active
-            .then_some(self.account_signin_provider);
+            .account_signin_provider
+            .filter(|_| self.account_signin_active);
         let no_client = |provider| {
             rustbird_proto::oauth::default_client_id(provider, &self.profile_dir).is_none()
         };
@@ -736,6 +762,15 @@ impl RustbirdApp {
                 |app, cx| app.start_account_signin(OAuthProvider::Microsoft, cx),
             ))
             .child(option(
+                "acct-choose-zoho",
+                "Zoho Mail",
+                "Connect your mail.zoho.com mailbox with a Zoho Self Client. IMAP is not needed.",
+                false,
+                None,
+                cx,
+                |app, _cx| app.set_accounts_page(AccountsPage::Zoho),
+            ))
+            .child(option(
                 "acct-choose-manual",
                 "Other mail account",
                 "Enter IMAP or POP3 and SMTP server settings yourself.",
@@ -756,8 +791,156 @@ impl RustbirdApp {
         self.start_oauth_oneclick(provider, cx);
         if self.pending.is_some() && self.account_form.error.is_empty() {
             self.account_signin_active = true;
-            self.account_signin_provider = provider;
+            self.account_signin_provider = Some(provider);
         }
+    }
+
+    pub(crate) fn connect_zoho(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        let form = &mut self.account_form;
+        for (field, empty, error) in [
+            (
+                FieldId::OauthClientId,
+                form.oauth_client_id.trim().is_empty(),
+                "Enter the Client ID.",
+            ),
+            (
+                FieldId::AcctPassword,
+                form.password.trim().is_empty(),
+                "Enter the Client Secret.",
+            ),
+            (
+                FieldId::ZohoCode,
+                form.zoho_code.trim().is_empty(),
+                "Enter the generated authorization code.",
+            ),
+        ] {
+            if empty {
+                form.fail(Some(field), error);
+                self.focus_request = Some(field);
+                return;
+            }
+        }
+        form.error.clear();
+        form.error_field = None;
+        let client_id = form.oauth_client_id.trim().to_string();
+        let secret = form.password.clone();
+        let code = std::mem::take(&mut form.zoho_code);
+        let email = form.email.clone();
+        let profile_dir = self.profile_dir.clone();
+        let (tx, rx) = channel::<PendingResult>();
+        thread::spawn(move || {
+            let text = match rustbird_app::accounts::provision_zoho_account(
+                &profile_dir,
+                Some(&email),
+                None,
+                &client_id,
+                rustbird_app::accounts::ZohoSecret::SaveWithTokens(secret.trim()),
+                code.trim(),
+            ) {
+                Ok(acc) => format!(
+                    "OK: Zoho account {} connected — press Get Messages to sync",
+                    acc.email
+                ),
+                Err(e) => format!("ERR: Zoho sign-in failed: {}", e),
+            };
+            let _ = tx.send(PendingResult {
+                text,
+                new_mail: Vec::new(),
+                notify: false,
+            });
+        });
+        self.pending = Some(rx);
+        self.pending_label = "Zoho sign-in…".into();
+        self.account_signin_active = true;
+        self.account_signin_provider = None;
+        self.start_poll(cx);
+    }
+
+    fn zoho_form(&self, cx: &mut Context<Self>) -> (gpui::AnyElement, gpui::AnyElement) {
+        let p = palette(cx);
+        let f = &self.account_form;
+        let busy = self.pending.is_some();
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_5()
+            .child(self.back_to_accounts(cx))
+            .child(div().text_sm().text_color(p.muted).child(
+                "Open the Zoho API Console and select or create a Self Client. Generate a fresh code with the required scopes, then paste the credentials below.",
+            ))
+            .child(
+                div().flex().gap_2().child(self.button(
+                    "zoho-console",
+                    "Open Zoho API Console",
+                    BtnStyle::Normal,
+                    true,
+                    cx,
+                    |_app, cx| cx.open_url("https://api-console.zoho.com/"),
+                )).child(self.button(
+                    "zoho-scopes",
+                    "Copy required scopes",
+                    BtnStyle::Normal,
+                    true,
+                    cx,
+                    |app, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            rustbird_proto::zoho::SELF_CLIENT_SCOPES.to_string(),
+                        ));
+                        app.set_status("Zoho scopes copied");
+                    },
+                )),
+            );
+        for (id, label, input) in [
+            ("zoho-email", "Primary email (optional)", FieldId::AcctEmail),
+            ("zoho-client-id", "Client ID", FieldId::OauthClientId),
+            ("zoho-client-secret", "Client Secret", FieldId::AcctPassword),
+            ("zoho-code", "Authorization code", FieldId::ZohoCode),
+        ] {
+            let mut row = field().label(label).child(self.text_input(input, id, false, cx));
+            if let Some(e) = f.error_for(input) {
+                row = row.error(e);
+            }
+            body = body.child(row);
+        }
+        let mut footer = div().flex().items_center().gap_2();
+        if let Some(id) = f.editing.clone() {
+            footer = footer.child(self.button(
+                "zoho-remove",
+                "Remove…",
+                BtnStyle::Danger,
+                !busy,
+                cx,
+                move |app, _cx| app.confirm_remove_account = Some(id.clone()),
+            ));
+        }
+        footer = footer
+            .child(
+                div().flex_1().min_w_0().when(
+                    f.error_field.is_none() && !f.error.is_empty(),
+                    |d| d.child(error_line(&p, &f.error)),
+                ),
+            )
+            .child(self.button(
+                "zoho-cancel",
+                "Cancel",
+                BtnStyle::Normal,
+                !busy,
+                cx,
+                |app, _cx| app.set_accounts_page(AccountsPage::List),
+            ))
+            .child(self.button(
+                "zoho-connect",
+                if busy { "Connecting…" } else { "Connect" },
+                BtnStyle::Primary,
+                !busy,
+                cx,
+                |app, cx| app.connect_zoho(cx),
+            ));
+        (body.into_any_element(), footer.into_any_element())
     }
 
     fn account_form_view(&self, cx: &mut Context<Self>) -> (gpui::AnyElement, gpui::AnyElement) {
@@ -1237,6 +1420,7 @@ mod tests {
             )),
             pop3: None,
             smtp: Some(srv("smtp.example.com", 2525, Security::StartTls, "other")),
+            zoho: None,
             signature: Some("Bye\nMe".into()),
             sync_exclude_folders: vec!["Spam".into(), "Old".into()],
         };
@@ -1266,6 +1450,7 @@ mod tests {
             imap: None,
             pop3: Some(srv("pop.x.com", 110, Security::StartTls, "w")),
             smtp: None,
+            zoho: None,
             signature: None,
             sync_exclude_folders: vec![],
         };

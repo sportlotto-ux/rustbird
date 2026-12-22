@@ -142,7 +142,7 @@ fn pkce_challenge(verifier: &str) -> String {
     b64url_nopad(&digest)
 }
 
-fn now_unix() -> i64 {
+pub(crate) fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -204,7 +204,7 @@ fn build_auth_url(
 // ---------------------------------------------------------------- token store
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct TokenEntry {
+pub(crate) struct TokenEntry {
     pub refresh_token: String,
     #[serde(default)]
     pub access_token: Option<String>,
@@ -213,7 +213,7 @@ struct TokenEntry {
 }
 
 impl TokenEntry {
-    fn access_valid(&self, now: i64) -> Option<&str> {
+    pub(crate) fn access_valid(&self, now: i64) -> Option<&str> {
         match &self.access_token {
             Some(t) if self.access_expires_at > now + 60 => Some(t),
             _ => None,
@@ -366,7 +366,7 @@ fn dotenv_value(profile_dir: Option<&Path>, key: &str) -> Option<String> {
 
 /// Look up `key` in the process environment first, then in
 /// `<profile>/.env` (if given) and `./.env`.
-fn env_value(profile_dir: Option<&Path>, key: &str) -> Option<String> {
+pub(crate) fn env_value(profile_dir: Option<&Path>, key: &str) -> Option<String> {
     std::env::var(key)
         .ok()
         .filter(|v| !v.is_empty())
@@ -479,7 +479,7 @@ pub fn bearer_token(cfg: &ServerConfig, profile_dir: &Path) -> ProtoResult<Strin
 /// Merge a refresh response into a stored entry. Providers that rotate
 /// refresh tokens (Microsoft) return a new one that must replace the
 /// old; Google omits it, so the existing one is kept.
-fn apply_refresh(old: &TokenEntry, tokens: &TokenResponse, now: i64) -> TokenEntry {
+pub(crate) fn apply_refresh(old: &TokenEntry, tokens: &TokenResponse, now: i64) -> TokenEntry {
     TokenEntry {
         refresh_token: tokens
             .refresh_token
@@ -487,14 +487,14 @@ fn apply_refresh(old: &TokenEntry, tokens: &TokenResponse, now: i64) -> TokenEnt
             .filter(|r| !r.is_empty())
             .unwrap_or_else(|| old.refresh_token.clone()),
         access_token: Some(tokens.access_token.clone()),
-        access_expires_at: now + tokens.expires_in.max(0),
+        access_expires_at: now.saturating_add(tokens.expires_in.max(0)),
     }
 }
 
 // ---------------------------------------------------------------- token endpoint
 
 #[derive(Clone, Debug, Default, Deserialize)]
-struct TokenResponse {
+pub(crate) struct TokenResponse {
     pub access_token: String,
     #[serde(default)]
     pub refresh_token: Option<String>,
@@ -550,7 +550,7 @@ fn b64url_decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn parse_token_response(body: &str) -> Result<TokenResponse, String> {
+pub(crate) fn parse_token_response(body: &str) -> Result<TokenResponse, String> {
     #[derive(Deserialize)]
     struct Raw {
         access_token: Option<String>,
@@ -561,7 +561,7 @@ fn parse_token_response(body: &str) -> Result<TokenResponse, String> {
         error_description: Option<String>,
     }
     let raw: Raw =
-        serde_json::from_str(body).map_err(|e| format!("bad token response: {} ({})", e, body))?;
+        serde_json::from_str(body).map_err(|e| format!("bad token response: {}", e))?;
     if let Some(err) = raw.error {
         return Err(format!(
             "token error {}: {}",

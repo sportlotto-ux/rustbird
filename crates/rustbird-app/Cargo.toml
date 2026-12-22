@@ -10,3 +10,4 @@ rustbird-core = { path = "../rustbird-core" }
 rustbird-store = { path = "../rustbird-store" }
 rustbird-proto = { path = "../rustbird-proto" }
 rustbird-calendar = { path = "../rustbird-calendar" }
+rustbird-mime = { path = "../rustbird-mime" }

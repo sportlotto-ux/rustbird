@@ -13,11 +13,81 @@
 use crate::{AppError, AppResult};
 use rustbird_core::*;
 use rustbird_proto::oauth::{self, LoopbackOutcome};
+use rustbird_proto::zoho::ZohoClient;
+pub use rustbird_proto::zoho::ZohoSecret;
 use std::path::{Path, PathBuf};
 
 /// Folders excluded from sync on new Gmail accounts: All Mail holds a
 /// second copy of every message already synced via its labels.
 const GMAIL_DEFAULT_EXCLUDE: &str = "[Gmail]/All Mail";
+
+pub(crate) fn zoho_token_path(profile_dir: &Path, account_id: &str) -> PathBuf {
+    profile_dir
+        .join("sync")
+        .join(format!("{}-zoho-oauth.json", account_id))
+}
+
+/// Add a Zoho Mail account or renew its Self Client authorization.
+pub fn provision_zoho_account(
+    profile_dir: &Path,
+    email: Option<&str>,
+    name: Option<&str>,
+    client_id: &str,
+    secret: ZohoSecret<'_>,
+    code: &str,
+) -> AppResult<Account> {
+    let (secret_value, secret_env) = match &secret {
+        ZohoSecret::Env(name) => (*name, *name),
+        ZohoSecret::SaveWithTokens(value) => (*value, ""),
+    };
+    if [client_id, secret_value, code].iter().any(|value| value.trim().is_empty()) {
+        return Err(AppError::Msg(
+            "Zoho needs a client ID, client secret and authorization code".into(),
+        ));
+    }
+    let auth = ZohoClient::authorize(
+        profile_dir,
+        email.map(str::trim).filter(|e| !e.is_empty()),
+        client_id,
+        secret,
+        code,
+    )?;
+    let email = auth.email.as_str();
+    let mut profile = Profile::load(profile_dir);
+    let existing = profile
+        .accounts
+        .iter()
+        .find(|a| a.email.eq_ignore_ascii_case(email));
+    if existing.is_some_and(|a| a.zoho.is_none()) {
+        return Err(AppError::Msg("that address already belongs to a non-Zoho Rustbird account".into()));
+    }
+    let id = unique_account_id(&profile, email, "zoho");
+    let _lock = crate::sync::lock_account(profile_dir, &id)?;
+    auth.save(&zoho_token_path(profile_dir, &id))?;
+    let acc = Account {
+        id,
+        name: name
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .or_else(|| existing.map(|a| a.name.as_str()))
+            .unwrap_or(email)
+            .to_string(),
+        email: email.to_string(),
+        imap: None,
+        pop3: None,
+        smtp: None,
+        zoho: Some(ZohoConfig {
+            account_id: auth.account_id,
+            client_id: client_id.to_string(),
+            client_secret_env: secret_env.to_string(),
+        }),
+        signature: existing.and_then(|a| a.signature.clone()),
+        sync_exclude_folders: Vec::new(),
+    };
+    profile.upsert_account(acc.clone());
+    profile.save(profile_dir)?;
+    Ok(acc)
+}
 
 /// Inputs for a one-click OAuth account (Gmail or Microsoft).
 #[derive(Clone, Debug, Default)]
@@ -214,6 +284,7 @@ fn provision_oauth_account(
         imap: Some(imap),
         pop3: Some(pop3),
         smtp: Some(smtp),
+        zoho: None,
         signature: None,
         sync_exclude_folders,
     };
@@ -289,6 +360,7 @@ mod tests {
             imap: None,
             pop3: None,
             smtp: None,
+            zoho: None,
             signature: None,
             sync_exclude_folders: Vec::new(),
         }

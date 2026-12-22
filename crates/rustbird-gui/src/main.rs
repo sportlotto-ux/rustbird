@@ -519,6 +519,7 @@ struct AccountForm {
     password: String,
     oauth_client_id: String,
     oauth_secret_env: String,
+    zoho_code: String,
     exclude_folders: String,
     signature: String,
     error: String,
@@ -948,6 +949,7 @@ enum FieldId {
     PasswordEnv,
     OauthClientId,
     OauthSecretEnv,
+    ZohoCode,
     ExcludeFolders,
     AcctSignature,
     AcctPassword,
@@ -969,7 +971,7 @@ enum FieldId {
 }
 
 impl FieldId {
-    const SINGLE_LINE: [FieldId; 31] = [
+    const SINGLE_LINE: [FieldId; 32] = [
         FieldId::Search,
         FieldId::ComposeTo,
         FieldId::ComposeCc,
@@ -990,6 +992,7 @@ impl FieldId {
         FieldId::PasswordEnv,
         FieldId::OauthClientId,
         FieldId::OauthSecretEnv,
+        FieldId::ZohoCode,
         FieldId::ExcludeFolders,
         FieldId::CalNewName,
         FieldId::NewFolderName,
@@ -1005,6 +1008,7 @@ impl FieldId {
 
     fn placeholder(self) -> &'static str {
         match self {
+            FieldId::ZohoCode => "Paste the generated code",
             FieldId::Search => "Search this folder",
             FieldId::ComposeTo => "name@example.com, …",
             FieldId::ComposeBody => "Write your message…",
@@ -1362,7 +1366,7 @@ struct RustbirdApp {
     confirm_remove_account: Option<String>,
     /// A browser sign-in started from Settings › Accounts is running.
     account_signin_active: bool,
-    account_signin_provider: OAuthProvider,
+    account_signin_provider: Option<OAuthProvider>,
     show_addrbook: bool,
     /// Message Filters dialog (list, or the editor when `filter_editing`).
     show_filters: bool,
@@ -1548,7 +1552,7 @@ impl RustbirdApp {
             accounts_page: Default::default(),
             confirm_remove_account: None,
             account_signin_active: false,
-            account_signin_provider: OAuthProvider::Google,
+            account_signin_provider: None,
             addr_search: String::new(),
             contact_name: String::new(),
             contact_email: String::new(),
@@ -2696,7 +2700,7 @@ impl RustbirdApp {
                 }
             },
             ComposeAction::Send => {
-                if account.smtp.is_none() {
+                if account.smtp.is_none() && account.zoho.is_none() {
                     if let Some(c) = &mut self.compose {
                         c.error = "Account has no SMTP server configured. Add one in Settings › Accounts, or save a draft.".into();
                     }
@@ -3128,6 +3132,7 @@ impl RustbirdApp {
             FieldId::PasswordEnv => &self.account_form.password_env,
             FieldId::OauthClientId => &self.account_form.oauth_client_id,
             FieldId::OauthSecretEnv => &self.account_form.oauth_secret_env,
+            FieldId::ZohoCode => &self.account_form.zoho_code,
             FieldId::ExcludeFolders => &self.account_form.exclude_folders,
             FieldId::AcctSignature => &self.account_form.signature,
             FieldId::AcctPassword => &self.account_form.password,
@@ -3170,6 +3175,7 @@ impl RustbirdApp {
             FieldId::PasswordEnv => &mut self.account_form.password_env,
             FieldId::OauthClientId => &mut self.account_form.oauth_client_id,
             FieldId::OauthSecretEnv => &mut self.account_form.oauth_secret_env,
+            FieldId::ZohoCode => &mut self.account_form.zoho_code,
             FieldId::ExcludeFolders => &mut self.account_form.exclude_folders,
             FieldId::AcctSignature => &mut self.account_form.signature,
             FieldId::AcctPassword => &mut self.account_form.password,
@@ -3603,7 +3609,7 @@ impl RustbirdApp {
                     .placeholder(field.placeholder())
                     .default_value(value)
             });
-            if field == FieldId::AcctPassword {
+            if matches!(field, FieldId::AcctPassword | FieldId::ZohoCode) {
                 state.update(cx, |s, cx| s.set_masked(true, window, cx));
             }
             let sub = cx.subscribe(&state, move |app, state, ev: &InputEvent, cx| {
@@ -3667,6 +3673,11 @@ impl RustbirdApp {
             self.create_folder_from_dialog();
         } else if field == FieldId::TagName {
             self.add_tag_from_settings();
+        } else if self.show_accounts
+            && self.accounts_page == accounts_view::AccountsPage::Zoho
+            && field == FieldId::ZohoCode
+        {
+            self.connect_zoho(cx);
         } else if self.show_accounts
             && self.accounts_page == accounts_view::AccountsPage::Form
             && matches!(

@@ -18,6 +18,7 @@
 use crate::{AppError, AppResult};
 use rustbird_core::filters::FilterRule;
 use rustbird_core::*;
+use rustbird_proto::zoho::{PAGE_SIZE, ZohoClient};
 use rustbird_proto::{authenticate_imap, authenticate_pop3, connect_imap, connect_pop3};
 use rustbird_store::{Store, UidMap};
 use std::collections::{HashMap, HashSet};
@@ -66,6 +67,7 @@ impl Default for SyncOptions {
 pub enum MailProtocol {
     Imap,
     Pop3,
+    Zoho,
 }
 
 impl std::fmt::Display for MailProtocol {
@@ -73,6 +75,7 @@ impl std::fmt::Display for MailProtocol {
         f.write_str(match self {
             MailProtocol::Imap => "IMAP",
             MailProtocol::Pop3 => "POP3",
+            MailProtocol::Zoho => "Zoho",
         })
     }
 }
@@ -183,7 +186,16 @@ pub fn sync_accounts(
                 filtered: c.filtered,
             });
         };
-        if opts.mail && !opts.explicit_pop3 {
+        let zoho = acc
+            .zoho
+            .as_ref()
+            .filter(|_| opts.mail && !opts.explicit_imap && !opts.explicit_pop3);
+        if let Some(cfg) = zoho {
+            let r = sync_zoho(store, profile_dir, acc, cfg, junk, &rules)
+                .map_err(|e| context("Zoho", &acc.id, e))?;
+            mail(MailProtocol::Zoho, r);
+        }
+        if opts.mail && zoho.is_none() && !opts.explicit_pop3 {
             if let Some(cfg) = &acc.imap {
                 let r = sync_imap(store, profile_dir, acc, cfg, junk, &rules)
                     .map_err(|e| context("IMAP", &acc.id, e))?;
@@ -193,7 +205,8 @@ pub fn sync_accounts(
         // POP3 only as fallback when IMAP isn't configured (or POP3 was
         // asked for explicitly): both deliver the same mailbox, so
         // syncing both duplicates Inbox. See Account::should_sync_pop3.
-        if opts.mail && acc.should_sync_pop3(opts.explicit_imap, opts.explicit_pop3) {
+        if opts.mail && zoho.is_none() && acc.should_sync_pop3(opts.explicit_imap, opts.explicit_pop3)
+        {
             if let Some(cfg) = &acc.pop3 {
                 let r = sync_pop3(
                     store,
@@ -321,6 +334,79 @@ fn process_new_message(
             counts.junk += 1;
         }
     }
+}
+
+fn sync_zoho(
+    store: &Store,
+    profile_dir: &Path,
+    acc: &Account,
+    cfg: &ZohoConfig,
+    junk: Junk,
+    rules: &[FilterRule],
+) -> AppResult<NewMail> {
+    let client = ZohoClient::open(
+        profile_dir,
+        &crate::accounts::zoho_token_path(profile_dir, &acc.id),
+        cfg,
+    )?;
+    let inbox = client.inbox_id(cfg.account_id)?;
+    let map_path = profile_dir.join("sync").join(format!("{}-zoho.json", acc.id));
+    let mut map = UidMap::load(&map_path);
+    if !store.folder_exists(FOLDER_INBOX) {
+        store.create_folder(FOLDER_INBOX)?;
+    }
+    let mut counts = NewMail::default();
+    let mut locations = None;
+    let mut start = 1;
+    loop {
+        let page = client.inbox_page(cfg.account_id, inbox, start)?;
+        let len = page.len();
+        let mut added = Vec::new();
+        for message in page {
+            let key = format!("zoho-{}-{}", cfg.account_id, message.message_id);
+            if map.entries.contains_key(&key) {
+                continue;
+            }
+            // A previous sync can stop between writing the message and
+            // committing the page. Recover its key even if it was moved.
+            if locations.is_none() {
+                let mut found = HashMap::new();
+                for folder in store.list_folders()? {
+                    for key in store.flags_by_key(&folder)?.into_keys() {
+                        if key.starts_with("zoho-") {
+                            found.insert(key, folder.clone());
+                        }
+                    }
+                }
+                locations = Some(found);
+            }
+            let folder = if let Some(folder) = locations.as_ref().and_then(|found| found.get(&key)) {
+                folder.clone()
+            } else {
+                let raw = client.original(cfg.account_id, message.message_id)?;
+                let flags = if message.status.eq_ignore_ascii_case("read") {
+                    Flags::SEEN
+                } else {
+                    Flags::default()
+                };
+                store.add_message_with_key(FOLDER_INBOX, raw.as_bytes(), flags, &key)?;
+                FOLDER_INBOX.to_string()
+            };
+            map.entries.insert(key.clone(), key.clone());
+            added.push((folder, key));
+        }
+        if !added.is_empty() {
+            map.save(&map_path)?;
+            for (folder, key) in added {
+                process_new_message(store, &acc.id, junk, rules, &folder, &key, &mut counts);
+            }
+        }
+        if len < PAGE_SIZE {
+            break;
+        }
+        start += len;
+    }
+    Ok(counts)
 }
 
 /// Drop UID-map entries under `prefix` (`<remote>#<uidvalidity>#`)

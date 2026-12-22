@@ -204,7 +204,10 @@ PROFILE / ACCOUNTS
   account outlook [--email E] [--name N] [--client-id ID]
       one-click Microsoft 365 / Outlook.com / Hotmail: sign in with Microsoft,
       auto-create the account (outlook.office365.com IMAP/POP3,
-      smtp.office365.com:587). Mail only; calendars are not synced.
+       smtp.office365.com:587). Mail only; calendars are not synced.
+  account zoho --client-id ID [--email E] [--name N] [--client-secret-env VAR]
+       Zoho Mail REST (mail.zoho.com). Reads a Self Client code from stdin;
+       client secret from ZOHO_OAUTH_SECRET (or VAR), env or <profile>/.env.
   account list
 
 FOLDERS
@@ -231,7 +234,7 @@ TAGS (Thunderbird-compatible; defaults: Important, Work, Personal, To Do, Later)
   tag delete TAG                    (messages keep the keyword)
   compose --to A [--to B] [--cc C] --subject S (--body T | --body-file F)
           [--html-file F] [--attach PATH]...
-          [--account ID] [--draft | --send-later]   (default: send via SMTP)
+          [--account ID] [--draft | --send-later]   (default: send via the account's transport)
           [--template NAME] [--reply ID] [--in-reply-to MID] [--references MIDS]
   template list|add --name N [--subject S] (--body T | --body-file F)|delete NAME
 
@@ -523,12 +526,36 @@ fn account_cmd(ctx: &Ctx, args: &Args) -> CliResult<()> {
                 imap,
                 pop3,
                 smtp,
+                zoho: None,
                 signature: args.opt("signature").map(|s| s.to_string()),
                 sync_exclude_folders: exclude_folders,
             };
             let id = p.upsert_account(acc);
             ctx.save_profile(&p)?;
             ctx.out(&format!("account {} saved (profile/accounts.json; passwords referenced by env/keychain only)", id));
+            Ok(())
+        }
+        "zoho" => {
+            let email = args.opt("email");
+            let client_id = args.need("client-id")?;
+            let client_secret_env = args.opt("client-secret-env").unwrap_or("ZOHO_OAUTH_SECRET");
+            if io::IsTerminal::is_terminal(&io::stdin()) {
+                eprintln!("Paste the Zoho Self Client authorization code and press Enter:");
+            }
+            let mut code = String::new();
+            io::stdin().read_line(&mut code)?;
+            let acc = accounts::provision_zoho_account(
+                &ctx.profile_dir,
+                email,
+                args.opt("name"),
+                client_id,
+                accounts::ZohoSecret::Env(client_secret_env),
+                code.trim(),
+            )?;
+            ctx.out(&format!(
+                "Zoho account {} ready. Run: rustbird sync --account {}",
+                acc.email, acc.id
+            ));
             Ok(())
         }
         "oauth" => {
@@ -549,6 +576,9 @@ fn account_cmd(ctx: &Ctx, args: &Args) -> CliResult<()> {
                 .get(idx)
                 .ok_or_else(|| usage_err("no accounts configured"))?
                 .clone();
+            if acc.zoho.is_some() {
+                return Err(usage_err("renew Zoho authorization with `rustbird account zoho`"));
+            }
             let existing_oauth = acc
                 .imap
                 .as_ref()
@@ -668,6 +698,13 @@ fn account_cmd(ctx: &Ctx, args: &Args) -> CliResult<()> {
                 ctx.out("no accounts configured (rustbird account add ...)");
             } else {
                 for a in &p.accounts {
+                    if a.zoho.is_some() {
+                        ctx.out(&format!(
+                            "{} <{}>  id={}\n  Zoho Mail REST",
+                            a.name, a.email, a.id
+                        ));
+                        continue;
+                    }
                     let srv = |c: &Option<ServerConfig>| match c {
                         Some(c) => {
                             let mut s = format!("{}:{}", c.host, c.port);
@@ -1531,7 +1568,7 @@ fn compose_cmd(ctx: &Ctx, args: &Args) -> CliResult<()> {
         ctx.out(&format!("queued {} in {}", key, FOLDER_OUTBOX));
         return Ok(());
     }
-    if account.smtp.is_none() {
+    if account.smtp.is_none() && account.zoho.is_none() {
         return Err(CliError::Msg(
             "account has no SMTP server configured; use --draft or add --smtp".into(),
         ));
@@ -1540,10 +1577,19 @@ fn compose_cmd(ctx: &Ctx, args: &Args) -> CliResult<()> {
     if let Some(m) = &reply_msg {
         let _ = ctx.store.add_flags(&m.folder, &m.id, Flags::ANSWERED);
     }
-    ctx.out(&format!(
-        "sent (SMTP: {}) stored as {}:{} in {}",
-        sent.server_reply, FOLDER_SENT, sent.sent_key, FOLDER_SENT
-    ));
+    let protocol = if account.zoho.is_some() {
+        "Zoho"
+    } else {
+        "SMTP"
+    };
+    let mut output = format!("sent ({}: {})", protocol, sent.server_reply);
+    if let Some(key) = sent.sent_key {
+        output.push_str(&format!(
+            " stored as {}:{} in {}",
+            FOLDER_SENT, key, FOLDER_SENT
+        ));
+    }
+    ctx.out(&output);
     Ok(())
 }
 

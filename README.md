@@ -335,6 +335,32 @@ from Thunderbird's default mbox folders.
   per mailbox.
 
 
+### Zoho Mail (`mail.zoho.com`)
+
+In the GUI, open **Settings → Accounts → Add account → Zoho Mail**.
+The setup screen opens the API console and copies the required scopes.
+Paste the Self Client ID, secret and a fresh authorization code, then click
+**Connect**. Rustbird saves the secret with the OAuth tokens in a private
+profile file (mode `0600` on Unix).
+
+For CLI setup:
+
+Use a [Zoho OAuth Self Client](https://www.zoho.com/developer/oauth/self-client/authorization-code-flow.html)
+with the `ZohoMail.accounts.READ`, `ZohoMail.folders.READ`,
+`ZohoMail.messages.READ` and `ZohoMail.messages.CREATE` scopes. Set
+`ZOHO_OAUTH_SECRET` in your environment or `<profile>/.env`. Generate a
+fresh code in the Zoho console, then paste it at the command's prompt:
+
+```sh
+rustbird account zoho --client-id YOUR_CLIENT_ID
+rustbird sync
+```
+
+Both frontends use the same account and profile. Sync imports Inbox
+messages into the local Maildir; it does not change
+Zoho folders, flags or deletions. Compose and send new messages without
+attachments; use Zoho webmail for threaded replies and attachments.
+
 ## MCP server (agents)
 
 Rustbird can serve [MCP](https://modelcontextprotocol.io) tools so an AI

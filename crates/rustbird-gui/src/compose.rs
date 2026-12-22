@@ -350,6 +350,7 @@ mod tests {
             imap: None,
             pop3: None,
             smtp: None,
+            zoho: None,
             signature: None,
             sync_exclude_folders: vec![],
         };

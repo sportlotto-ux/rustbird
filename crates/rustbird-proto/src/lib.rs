@@ -23,6 +23,7 @@ use std::net::TcpStream;
 
 pub mod caldav;
 pub mod oauth;
+pub mod zoho;
 
 use std::path::Path;
 

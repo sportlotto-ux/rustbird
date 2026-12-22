@@ -544,21 +544,41 @@ impl Store {
 
     /// Add a raw RFC 5322 message; returns its Maildir key.
     pub fn add_message(&self, folder: &str, raw: &[u8], flags: Flags) -> StoreResult<String> {
+        let key = unique_name();
+        self.write_message(folder, raw, flags, &key)?;
+        Ok(key)
+    }
+
+    /// File a message under a stable key chosen by a sync adapter.
+    /// The caller must serialize writes and check for an existing copy.
+    pub fn add_message_with_key(
+        &self,
+        folder: &str,
+        raw: &[u8],
+        flags: Flags,
+        key: &str,
+    ) -> StoreResult<()> {
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err(StoreError::Invalid("invalid stable Maildir key".into()));
+        }
+        self.write_message(folder, raw, flags, key)
+    }
+
+    fn write_message(&self, folder: &str, raw: &[u8], flags: Flags, key: &str) -> StoreResult<()> {
         let dir = self.folder_dir(folder)?;
         if !dir.is_dir() {
             return Err(StoreError::NotFound(format!("folder {}", folder)));
         }
-        let key = unique_name();
-        let tmp_path = dir.join("tmp").join(&key);
+        let tmp_path = dir.join("tmp").join(key);
         std::fs::write(&tmp_path, raw)?;
         let dest = if flags.contains(Flags::SEEN) || flags.0 != 0 {
             let suffix = flags.to_maildir();
             dir.join("cur").join(format!("{}:2,{}", key, suffix))
         } else {
-            dir.join("new").join(&key)
+            dir.join("new").join(key)
         };
         std::fs::rename(&tmp_path, &dest)?;
-        Ok(key)
+        Ok(())
     }
 
     /// Stream a raw message into the folder without holding it in memory;

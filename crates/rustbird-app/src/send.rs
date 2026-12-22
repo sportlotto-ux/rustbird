@@ -11,17 +11,18 @@
 
 use crate::{AppError, AppResult};
 use rustbird_core::*;
+use rustbird_proto::zoho::{OutgoingMail, ZohoClient};
 use rustbird_proto::{authenticate_imap, authenticate_smtp, connect_imap, connect_smtp};
 use rustbird_store::{Store, UidMap};
 use std::path::Path;
 
-/// Result of a successful SMTP send.
+/// Result of a successful delivery.
 #[derive(Clone, Debug)]
 pub struct Sent {
-    /// Server's reply to DATA (often a queue id).
+    /// Server's reply or a delivery status message.
     pub server_reply: String,
-    /// Maildir key of the copy filed in Sent.
-    pub sent_key: String,
+    /// Maildir key of the copy filed in Sent, when saved locally.
+    pub sent_key: Option<String>,
 }
 
 /// Envelope recipients: To + Cc + Bcc addresses.
@@ -34,8 +35,7 @@ fn envelope_recipients(msg: &ComposeMessage) -> Vec<String> {
         .collect()
 }
 
-/// Send `raw` (built from `msg`) through the account's SMTP server and
-/// file a copy in Sent.
+/// Deliver through the account's configured transport and file a copy in Sent.
 pub fn send_message(
     store: &Store,
     profile_dir: &Path,
@@ -43,6 +43,9 @@ pub fn send_message(
     msg: &ComposeMessage,
     raw: &[u8],
 ) -> AppResult<Sent> {
+    if let Some(config) = &account.zoho {
+        return send_zoho(store, profile_dir, account, config, msg, raw);
+    }
     let Some(smtp) = &account.smtp else {
         return Err(AppError::Msg(
             "account has no SMTP server configured".into(),
@@ -70,7 +73,71 @@ pub fn send_message(
     );
     Ok(Sent {
         server_reply,
-        sent_key,
+        sent_key: Some(sent_key),
+    })
+}
+
+fn send_zoho(
+    store: &Store,
+    profile_dir: &Path,
+    account: &Account,
+    config: &ZohoConfig,
+    msg: &ComposeMessage,
+    raw: &[u8],
+) -> AppResult<Sent> {
+    if msg.to.is_empty()
+        || !msg.attachments.is_empty()
+        || msg.in_reply_to.is_some()
+        || !msg.references.is_empty()
+    {
+        return Err(AppError::Msg(
+            "Zoho send needs a To address and supports new messages without attachments".into(),
+        ));
+    }
+    let addresses = |list: &[MailAddress]| {
+        list.iter()
+            .map(|a| a.email.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let signature = msg.signature.as_deref();
+    let (format, body) = match msg.html_body.as_deref().filter(|h| !h.trim().is_empty()) {
+        Some(html) => ("html", rustbird_mime::with_signature_html(html, signature)),
+        None => (
+            "plaintext",
+            rustbird_mime::with_signature(&msg.text_body, signature),
+        ),
+    };
+    let client = {
+        let _lock = crate::sync::lock_account(profile_dir, &account.id)?;
+        ZohoClient::open(
+            profile_dir,
+            &crate::accounts::zoho_token_path(profile_dir, &account.id),
+            config,
+        )?
+    };
+    client.send(
+        config.account_id,
+        &OutgoingMail {
+            from_address: &account.email,
+            to_address: addresses(&msg.to),
+            cc_address: addresses(&msg.cc),
+            bcc_address: addresses(&msg.bcc),
+            subject: &msg.subject,
+            content: &body,
+            mail_format: format,
+        },
+    )?;
+    // Delivery already succeeded. A local write failure must not invite a retry.
+    Ok(match file_in(store, FOLDER_SENT, raw, Flags::SEEN) {
+        Ok(key) => Sent {
+            server_reply: "accepted by Zoho".into(),
+            sent_key: Some(key),
+        },
+        Err(e) => Sent {
+            server_reply: format!("accepted by Zoho; could not save the local Sent copy: {}", e),
+            sent_key: None,
+        },
     })
 }
 

@@ -15,10 +15,12 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+mod atomic_file;
 pub mod filters;
 pub mod spam;
 pub mod tags;
 pub mod threads;
+pub use atomic_file::replace_private_file;
 pub use spam::{junk_filter_enabled, sender_whitelisted, SpamFilter};
 pub use tags::{TagDef, TagSet};
 
@@ -643,6 +645,13 @@ pub fn keychain_set(account: &str, password: &str) -> std::io::Result<()> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZohoConfig {
+    pub account_id: u64,
+    pub client_id: String,
+    pub client_secret_env: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     pub id: String,
     pub name: String,
@@ -653,6 +662,8 @@ pub struct Account {
     pub pop3: Option<ServerConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smtp: Option<ServerConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoho: Option<ZohoConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
     /// Remote folder names/patterns skipped during sync (e.g.
@@ -1486,6 +1497,7 @@ mod tests {
             imap: imap.then(|| srv("h")),
             pop3: pop3.then(|| srv("p")),
             smtp: None,
+            zoho: None,
             signature: None,
             sync_exclude_folders: vec![],
         }

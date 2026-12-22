@@ -8,6 +8,7 @@ description.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+tempfile = "3.27"
 
 # OS login manager for stored passwords. macOS uses the `security` tool
 # (no dependency); elsewhere the keyring crate: Secret Service (GNOME

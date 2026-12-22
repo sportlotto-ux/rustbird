@@ -1198,7 +1198,7 @@ fn fold_ids(ids: &[String]) -> String {
 
 /// Append the account signature after the `-- ` separator line.
 /// Idempotent: a body already containing the signature is unchanged.
-fn with_signature(text: &str, signature: Option<&str>) -> String {
+pub fn with_signature(text: &str, signature: Option<&str>) -> String {
     let Some(sig) = signature
         .map(|s| s.trim_end_matches(['\r', '\n']))
         .filter(|s| !s.trim().is_empty())
@@ -1219,7 +1219,8 @@ fn with_signature(text: &str, signature: Option<&str>) -> String {
     }
 }
 
-fn with_signature_html(html: &str, signature: Option<&str>) -> String {
+/// Append a plain-text account signature to an HTML message.
+pub fn with_signature_html(html: &str, signature: Option<&str>) -> String {
     let Some(sig) = signature
         .map(|s| s.trim_end_matches(['\r', '\n']))
         .filter(|s| !s.trim().is_empty())

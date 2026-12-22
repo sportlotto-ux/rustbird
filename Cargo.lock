@@ -6727,6 +6727,7 @@ version = "0.4.0"
 dependencies = [
  "rustbird-calendar",
  "rustbird-core",
+ "rustbird-mime",
  "rustbird-proto",
  "rustbird-store",
 ]
@@ -6763,6 +6764,7 @@ dependencies = [
  "keyring",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -6809,6 +6811,7 @@ version = "0.4.0"
 dependencies = [
  "native-tls",
  "rcgen",
+ "reqwest",
  "rustbird-core",
  "rustls",
  "rustls-native-certs",
