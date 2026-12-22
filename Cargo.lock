@@ -6858,6 +6858,7 @@ dependencies = [
 name = "rustbird-gui"
 version = "0.4.0"
 dependencies = [
+ "futures-lite",
  "gpui-base",
  "gpui-kit",
  "reqwest",
@@ -6872,6 +6873,8 @@ dependencies = [
  "serde",
  "serde_json",
  "winresource",
+ "zbus 5.19.0",
+ "zeroize",
 ]
 
 [[package]]

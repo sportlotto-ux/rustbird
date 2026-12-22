@@ -8,7 +8,7 @@ use crate::send::{zoho_deliver, zoho_sent, Sent};
 use crate::{AppError, AppResult};
 use rustbird_core::{Account, ComposeMessage, Flags, ZohoConfig, FOLDER_INBOX, FOLDER_SENT};
 use rustbird_proto::zoho::{InboxMessage, OutgoingMail, ZohoClient, ZohoTokens, PAGE_SIZE};
-use rustbird_store::{encrypted::EncryptedMailStore, StoreError};
+use rustbird_store::{encrypted::EncryptedMailStore, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
@@ -31,6 +31,51 @@ pub fn import_account(
             "The encrypted profile already has a Zoho account".into(),
         ));
     }
+    save(store, &legacy_account(source_profile, account)?)
+}
+
+/// Copy the mail and the single Zoho account before making the vault openable.
+pub fn import_profile(
+    source: &Path,
+    destination: &Path,
+    password: &[u8],
+) -> AppResult<EncryptedMailStore> {
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if parent.canonicalize()?.starts_with(source.canonicalize()?) {
+        return Err(AppError::Msg(
+            "Choose a destination outside the original profile".into(),
+        ));
+    }
+    let accounts = std::fs::read(source.join("accounts.json")).map(|bytes| {
+        serde_json::from_slice::<rustbird_core::Profile>(&bytes).map_err(io::Error::from)
+    });
+    let profile = match accounts {
+        Ok(profile) => profile?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
+        Err(error) => return Err(error.into()),
+    };
+    let credentials = match profile.accounts.as_slice() {
+        [] => None,
+        [account] => Some(encode(&legacy_account(source, account)?)?),
+        _ => {
+            return Err(AppError::Msg(
+                "This mode can import only a single Zoho account".into(),
+            ))
+        }
+    };
+    Ok(EncryptedMailStore::import_maildir_with_account(
+        &Store::new(source.join("Mail")),
+        destination,
+        password,
+        credentials.as_ref().map(|bytes| bytes.as_slice()),
+    )?)
+}
+
+fn legacy_account(source_profile: &Path, account: &Account) -> AppResult<AccountState> {
+    config(account)?;
     let tokens = ZohoClient::import_tokens(
         source_profile,
         &crate::accounts::zoho_token_path(source_profile, &account.id),
@@ -40,7 +85,7 @@ pub fn import_account(
     if let Some(config) = &mut account.zoho {
         config.client_secret_env.clear();
     }
-    save(store, &AccountState { account, tokens })
+    Ok(AccountState { account, tokens })
 }
 
 /// Connect or reauthorize the same Zoho mailbox. Credentials go straight
@@ -117,13 +162,20 @@ pub fn existing_account(store: &EncryptedMailStore) -> AppResult<Option<Account>
     }
 }
 
-pub fn sync_inbox(store: &mut EncryptedMailStore) -> AppResult<usize> {
+pub fn sync_inbox(
+    store: &mut EncryptedMailStore,
+    cancelled: impl Fn() -> bool,
+) -> AppResult<usize> {
     let (account, client) = connect(store, ZohoClient::open_encrypted)?;
+    if cancelled() {
+        return Ok(0);
+    }
     let account_id = config(&account)?.account_id;
     let inbox = client.inbox_id(account_id)?;
     receive(
         store,
         account_id,
+        cancelled,
         |start| Ok(client.inbox_page(account_id, inbox, start)?),
         |id| Ok(client.original(account_id, id)?),
     )
@@ -155,9 +207,14 @@ fn load(store: &EncryptedMailStore) -> AppResult<AccountState> {
 }
 
 fn save(store: &mut EncryptedMailStore, state: &AccountState) -> AppResult<()> {
-    let bytes = Zeroizing::new(serde_json::to_vec(state).map_err(io::Error::from)?);
-    store.save_zoho_account(&bytes)?;
+    store.save_zoho_account(&encode(state)?)?;
     Ok(())
+}
+
+fn encode(state: &AccountState) -> AppResult<Zeroizing<Vec<u8>>> {
+    Ok(Zeroizing::new(
+        serde_json::to_vec(state).map_err(io::Error::from)?,
+    ))
 }
 
 fn connect<T>(
@@ -175,20 +232,30 @@ fn connect<T>(
 fn receive(
     store: &mut EncryptedMailStore,
     account_id: u64,
+    cancelled: impl Fn() -> bool,
     mut page: impl FnMut(usize) -> AppResult<Vec<InboxMessage>>,
     mut original: impl FnMut(u64) -> AppResult<String>,
 ) -> AppResult<usize> {
     let mut start = 1;
     let mut added = 0;
     loop {
+        if cancelled() {
+            return Ok(added);
+        }
         let messages = page(start)?;
         let count = messages.len();
         for message in messages {
+            if cancelled() {
+                return Ok(added);
+            }
             let key = format!("zoho-{account_id}-{}", message.message_id);
             if store.has_message(&key)? {
                 continue;
             }
             let raw = Zeroizing::new(original(message.message_id)?);
+            if cancelled() {
+                return Ok(added);
+            }
             let flags = if message.status.eq_ignore_ascii_case("read") {
                 Flags::SEEN
             } else {
@@ -233,7 +300,6 @@ mod tests {
         fs::create_dir_all(source.join("sync"))?;
         let root = scratch.path().join("encrypted");
         let password = b"test profile passphrase";
-        let mut store = EncryptedMailStore::create(&root, password)?;
         let account = Account {
             id: "test-zoho".into(),
             name: "Test account".into(),
@@ -252,9 +318,20 @@ mod tests {
         let legacy_path = crate::accounts::zoho_token_path(&source, &account.id);
         let legacy = br#"{"refresh_token":"fixture-refresh","access_token":"fixture-access","access_expires_at":4102444800,"client_secret":"fixture-secret"}"#;
         fs::write(&legacy_path, legacy)?;
-        import_account(&mut store, &source, &account)?;
+        rustbird_core::Profile {
+            accounts: vec![account.clone()],
+        }
+        .save(&source)?;
+        let maildir = Store::new(source.join("Mail"));
+        maildir.init()?;
+        let imported =
+            b"From: sender@example.test\r\nSubject: Imported mail\r\n\r\nLegacy body\r\n";
+        let imported_id = maildir.add_message(FOLDER_INBOX, imported, Flags::SEEN)?;
+        assert!(import_profile(&source, &source.join("vault"), password).is_err());
+        let mut store = import_profile(&source, &root, password)?;
         assert!(import_account(&mut store, &source, &account).is_err());
         assert_eq!(fs::read(&legacy_path)?, legacy);
+        assert_eq!(maildir.read_raw(FOLDER_INBOX, &imported_id)?, imported);
 
         let (loaded_account, _) = connect(&mut store, ZohoClient::open_encrypted)?;
         assert_eq!(loaded_account, account);
@@ -310,14 +387,30 @@ mod tests {
             original_requests += 1;
             Ok(raw.into())
         };
-        assert_eq!(receive(&mut store, account_id, page, &mut original)?, 1);
+        assert_eq!(
+            receive(
+                &mut store,
+                account_id,
+                || true,
+                |_| panic!("cancelled sync called Zoho"),
+                &mut original
+            )?,
+            0
+        );
+        assert_eq!(
+            receive(&mut store, account_id, || false, page, &mut original)?,
+            1
+        );
         drop(store);
         let mut store = EncryptedMailStore::open(&root, password)?;
-        assert_eq!(receive(&mut store, account_id, page, &mut original)?, 0);
+        assert_eq!(
+            receive(&mut store, account_id, || false, page, &mut original)?,
+            0
+        );
         assert_eq!(original_requests, 1);
         let inbox = store.list_messages(FOLDER_INBOX)?;
-        assert_eq!(inbox.len(), 1);
-        assert_eq!(inbox[0].flags, Flags::SEEN);
+        assert_eq!(inbox.len(), 2);
+        assert!(inbox.iter().all(|row| row.flags == Flags::SEEN));
         assert_eq!(
             store.read_message(FOLDER_SENT, &sent_id)?.subject,
             message.subject
@@ -327,8 +420,21 @@ mod tests {
             .windows(b"fixture-renewed".len())
             .any(|bytes| bytes == b"fixture-renewed"));
 
-        for entry in fs::read_dir(root)? {
-            let bytes = fs::read(entry?.path())?;
+        let draft = store.save_draft(None, b"Subject: first draft\r\n\r\nfirst draft body")?;
+        assert_eq!(
+            store.save_draft(
+                Some(&draft),
+                b"Subject: updated draft\r\n\r\nupdated draft body"
+            )?,
+            draft
+        );
+        drop(store);
+
+        let backup = scratch.path().join("restored");
+        fs::create_dir(&backup)?;
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+            let bytes = fs::read(entry.path())?;
             for secret in [
                 account.email.as_bytes(),
                 raw.as_bytes(),
@@ -337,10 +443,34 @@ mod tests {
                 b"fixture-secret",
                 b"fixture-renewed",
                 b"fixture-new-access",
+                b"Legacy body",
+                b"updated draft body",
             ] {
                 assert!(!bytes.windows(secret.len()).any(|window| window == secret));
             }
+            fs::copy(entry.path(), backup.join(entry.file_name()))?;
         }
+        assert!(EncryptedMailStore::open(&backup, b"wrong passphrase").is_err());
+        let mut restored = EncryptedMailStore::open(&backup, password)?;
+        assert_eq!(existing_account(&restored)?, Some(account));
+        assert_eq!(
+            restored.read_message(FOLDER_INBOX, &imported_id)?.subject,
+            "Imported mail"
+        );
+        assert_eq!(
+            restored.read_message(FOLDER_SENT, &sent_id)?.subject,
+            message.subject
+        );
+        assert_eq!(
+            restored
+                .read_message(rustbird_core::FOLDER_DRAFTS, &draft)?
+                .subject,
+            "updated draft"
+        );
+        restored.remove_draft(&draft)?;
+        assert!(restored
+            .list_messages(rustbird_core::FOLDER_DRAFTS)?
+            .is_empty());
         Ok(())
     }
 }

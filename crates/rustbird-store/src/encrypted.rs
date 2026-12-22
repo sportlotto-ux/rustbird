@@ -53,6 +53,16 @@ impl EncryptedMailStore {
     /// Copy an existing Maildir to a new directory. The source is read-only
     /// and the destination is not openable until the full catalog is published.
     pub fn import_maildir(source: &Store, root: &Path, password: &[u8]) -> StoreResult<Self> {
+        Self::import_maildir_with_account(source, root, password, None)
+    }
+
+    /// Publish the catalog only after both the messages and account are copied.
+    pub fn import_maildir_with_account(
+        source: &Store,
+        root: &Path,
+        password: &[u8],
+        account: Option<&[u8]>,
+    ) -> StoreResult<Self> {
         if parent_directory(root)
             .canonicalize()?
             .starts_with(source.root().canonicalize()?)
@@ -82,6 +92,9 @@ impl EncryptedMailStore {
                     },
                 );
             }
+        }
+        if let Some(account) = account {
+            store.write_zoho_account(account)?;
         }
         store.publish_initial_catalog(catalog)
     }
@@ -120,6 +133,10 @@ impl EncryptedMailStore {
 
     pub fn save_zoho_account(&mut self, bytes: &[u8]) -> StoreResult<()> {
         self.catalog()?;
+        self.write_zoho_account(bytes)
+    }
+
+    fn write_zoho_account(&self, bytes: &[u8]) -> StoreResult<()> {
         let ciphertext = self.key.seal(ZOHO_ACCOUNT_CONTEXT, bytes)?;
         replace_private_file(&self.root.join(ZOHO_ACCOUNT_FILE), |file| {
             file.write_all(&ciphertext)
@@ -128,11 +145,10 @@ impl EncryptedMailStore {
     }
 
     pub fn list_messages(&self, folder: &str) -> StoreResult<Vec<MessageMeta>> {
-        let mut messages: Vec<_> = self
-            .entries(folder)?
-            .values()
-            .map(|e| e.meta.clone())
-            .collect();
+        let Some(entries) = self.catalog()?.get(folder) else {
+            return Ok(Vec::new());
+        };
+        let mut messages: Vec<_> = entries.values().map(|e| e.meta.clone()).collect();
         messages.sort_by_key(|message| std::cmp::Reverse(message.effective_date()));
         Ok(messages)
     }
@@ -177,6 +193,42 @@ impl EncryptedMailStore {
         {
             return Ok(false);
         }
+        self.write_message(folder, id, flags, raw)?;
+        Ok(true)
+    }
+
+    pub fn save_draft(&mut self, id: Option<&str>, raw: &[u8]) -> StoreResult<String> {
+        use rustbird_core::FOLDER_DRAFTS;
+        match id {
+            Some(id) => {
+                let previous = self.entry(FOLDER_DRAFTS, id)?.object;
+                self.write_message(FOLDER_DRAFTS, id, Flags::DRAFT | Flags::SEEN, raw)?;
+                let _ = fs::remove_file(self.object_path(&previous));
+                Ok(id.into())
+            }
+            None => self.append_message(FOLDER_DRAFTS, Flags::DRAFT | Flags::SEEN, raw),
+        }
+    }
+
+    pub fn remove_draft(&mut self, id: &str) -> StoreResult<()> {
+        use rustbird_core::FOLDER_DRAFTS;
+        let object = self.entry(FOLDER_DRAFTS, id)?.object;
+        let mut catalog = self.catalog.take().ok_or_else(reopen_required)?;
+        if let Some(drafts) = catalog.get_mut(FOLDER_DRAFTS) {
+            drafts.remove(id);
+        }
+        self.commit_catalog(catalog)?;
+        let _ = fs::remove_file(self.object_path(&object));
+        Ok(())
+    }
+
+    fn write_message(
+        &mut self,
+        folder: &str,
+        id: &str,
+        flags: Flags,
+        raw: &[u8],
+    ) -> StoreResult<()> {
         let object = self.write_object(raw)?;
         let mut message = rustbird_mime::parse_message_lazy_attachments(raw);
         message.id = id.into();
@@ -193,12 +245,16 @@ impl EncryptedMailStore {
                 meta: message.meta(),
             },
         );
+        self.commit_catalog(catalog)
+    }
+
+    fn commit_catalog(&mut self, catalog: Catalog) -> StoreResult<()> {
         let ciphertext = self.seal_catalog(&catalog)?;
         replace_private_file(&self.root.join(CATALOG_FILE), |file| {
             file.write_all(&ciphertext)
         })?;
         self.catalog = Some(catalog);
-        Ok(true)
+        Ok(())
     }
 
     pub fn append_message(

@@ -19,6 +19,7 @@
 mod accounts_view;
 mod calendar_view;
 mod compose;
+mod encrypted_profile;
 mod filters_view;
 mod html_view;
 mod remote_images;
@@ -7308,20 +7309,23 @@ fn set_dock_badge(_label: Option<&str>) {}
 #[cfg(not(target_os = "macos"))]
 fn post_new_mail_notification(_title: &str, _body: &str) {}
 
-fn open_main_window(profile_dir: PathBuf, cx: &mut App, startup_rx: Option<Receiver<StartupData>>) {
+fn main_window_options(cx: &mut App) -> WindowOptions {
     let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        // Wayland app_id / X11 WM_CLASS: matches the Linux desktop entry.
+        app_id: Some("org.rustbird.Rustbird".into()),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(SharedString::from("Rustbird")),
+            ..TitleBar::title_bar_options()
+        }),
+        ..TitleBar::window_options()
+    }
+}
+
+fn open_main_window(profile_dir: PathBuf, cx: &mut App, startup_rx: Option<Receiver<StartupData>>) {
     gpui_kit::open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            // Wayland app_id / X11 WM_CLASS: matches the Linux desktop
-            // entry (packaging/linux/org.rustbird.Rustbird.desktop).
-            app_id: Some("org.rustbird.Rustbird".into()),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some(SharedString::from("Rustbird")),
-                ..TitleBar::title_bar_options()
-            }),
-            ..TitleBar::window_options()
-        },
+        main_window_options(cx),
         cx,
         |window, cx| {
             cx.new(|cx| {
@@ -7336,11 +7340,33 @@ fn open_main_window(profile_dir: PathBuf, cx: &mut App, startup_rx: Option<Recei
 
 fn main() {
     let mut profile_arg: Option<PathBuf> = None;
-    let mut args = std::env::args().skip(1);
+    let mut vault = None;
+    let mut import = None;
+    let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
-        if a == "--profile" {
-            profile_arg = args.next().map(PathBuf::from);
+        let target = match a.to_str() {
+            Some("--profile") => &mut profile_arg,
+            Some("--encrypted-profile") => &mut vault,
+            Some("--import-profile") => &mut import,
+            _ => continue,
+        };
+        match args.next() {
+            Some(path) if !path.is_empty() && !path.to_string_lossy().starts_with("--") => {
+                *target = Some(PathBuf::from(path));
+            }
+            _ => {
+                eprintln!("{} requires a profile directory", a.to_string_lossy());
+                std::process::exit(2);
+            }
         }
+    }
+    if (vault.is_some() && profile_arg.is_some()) || (import.is_some() && vault.is_none()) {
+        eprintln!("Use --encrypted-profile PATH [--import-profile SOURCE] or --profile PATH");
+        std::process::exit(2);
+    }
+    if let Some(vault) = vault {
+        encrypted_profile::run(vault, import);
+        return;
     }
     let profile_dir = resolve_profile_dir(profile_arg.as_deref());
     // No quit-mode override: GPUI's platform default applies (macOS keeps

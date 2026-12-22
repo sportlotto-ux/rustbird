@@ -64,6 +64,7 @@ fn transport(e: reqwest::Error) -> ProtoError {
 fn http_client() -> ProtoResult<Client> {
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(transport)
 }
