@@ -1,4 +1,4 @@
-name: Linux preview
+name: Rustbird preview
 
 on:
   push:
@@ -50,13 +50,28 @@ jobs:
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && sha256sum "$name.tar.gz" > SHA256SUMS.txt)
 
-      - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v4
         with:
           name: linux-x86_64
           path: |
             dist/*.tar.gz
             dist/SHA256SUMS.txt
           if-no-files-found: error
+
+  windows:
+    if: github.ref_type == 'branch'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test local profiles
+        run: cargo test --locked -p rustbird-app local_profiles
+      - name: Check the Windows GUI
+        run: cargo check --locked -p rustbird-gui
 
   publish:
     if: github.ref_type == 'tag'
