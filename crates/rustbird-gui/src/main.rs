@@ -22,6 +22,7 @@ mod compose;
 mod encrypted_profile;
 mod filters_view;
 mod html_view;
+mod profile_picker;
 mod remote_images;
 mod tags_view;
 mod thread_list;
@@ -4027,6 +4028,14 @@ impl RustbirdApp {
                             .child(div().text_color(p.muted).child(account))
                     }),
             )
+            .when(profile_picker::managed(), |bar| {
+                bar.child(
+                    Button::new("close-profile")
+                        .label("Close profile")
+                        .disabled(self.pending.is_some() || self.compose.is_some())
+                        .on_click(|_, _, cx| cx.quit()),
+                )
+            })
             .child(div().w(px(80.0)))
             .into_any_element()
     }
@@ -7365,15 +7374,29 @@ fn main() {
         std::process::exit(2);
     }
     let profile_dir = resolve_profile_dir(profile_arg.as_deref());
-    if profile_arg.is_none() || profile_dir.join("profile.key").exists() {
-        let vault = vault.unwrap_or_else(|| {
-            if profile_arg.is_some() {
-                return profile_dir.clone();
+    if vault.is_none() && profile_arg.is_none() {
+        profile_picker::run(profile_dir);
+        return;
+    }
+    let _session = if profile_picker::managed() {
+        let path = vault.as_deref().unwrap_or(&profile_dir);
+        match rustbird_app::local_profiles::lock_session(path) {
+            Ok(lock) => Some(lock),
+            Err(error) => {
+                eprintln!("Cannot open {}: {error}", path.display());
+                std::process::exit(3);
             }
-            let mut name = profile_dir.as_os_str().to_os_string();
-            name.push(".encrypted");
-            PathBuf::from(name)
-        });
+        }
+    } else {
+        None
+    };
+    let vault = vault.or_else(|| {
+        profile_dir
+            .join("profile.key")
+            .exists()
+            .then(|| profile_dir.clone())
+    });
+    if let Some(vault) = vault {
         encrypted_profile::run(vault, import);
         return;
     }

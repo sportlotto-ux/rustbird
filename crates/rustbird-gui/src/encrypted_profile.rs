@@ -513,7 +513,17 @@ impl Render for Vault {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(TitleBar::new().child("Rustbird · Encrypted profile"))
+            .child(TitleBar::new().child("Rustbird · Encrypted profile").when(
+                super::profile_picker::managed(),
+                |bar| {
+                    bar.child(
+                        Button::new("vault-exit-profile")
+                            .label("Close profile")
+                            .disabled(self.job.is_some() || self.compose.is_some())
+                            .on_click(|_, _, cx| cx.quit()),
+                    )
+                },
+            ))
             .child(if self.unlocked {
                 self.render_unlocked(cx).into_any_element()
             } else {

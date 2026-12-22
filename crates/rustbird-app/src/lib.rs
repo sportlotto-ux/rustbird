@@ -21,6 +21,7 @@
 
 pub mod accounts;
 pub mod encrypted_zoho;
+pub mod local_profiles;
 pub mod send;
 pub mod sync;
 
